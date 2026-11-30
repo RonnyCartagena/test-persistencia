@@ -8,6 +8,7 @@ from config import (STATE_IDLE, STATE_SPAWNING, STATE_MONITORING, XMPP_SERVER, P
                     START_TIMEOUT, CHILD_TIMEOUT, DEATH_GRACE, POLL_INTERVAL, MAX_ATTEMPTS)
 from functions import FUNCTIONS, random_genome
 from log_config import get_logger
+from agents.checkpoint import clear_checkpoint
 from agents.spawner_agent import SpawnerAgent
 from agents.supervision import child_alive, kill_child
 
@@ -58,6 +59,7 @@ class IdleState(State):
                 log.info("Consumo de recursos:")
                 for linea in self.agent.recorder.summary().splitlines():
                     log.info(f"  {linea}")
+            clear_checkpoint(self.agent.checkpoint_path)
             await self.agent.stop()
 
 
@@ -118,10 +120,10 @@ class SpawningState(State):
                 "arrancado": False,
                 "resultado": None,
                 "gone_since": None,
-                "t0": time.monotonic(),
+                "t0": time.time(),
                 "veredicto": None,
             }
-
+            self.agent.save_state()
         self.set_next_state(STATE_MONITORING)
 
 
@@ -149,11 +151,13 @@ class MonitoringState(State):
                     child["pid"] = body["pid"]
                     child["create_time"] = body["create_time"]
                     log.info(f"[MONITORING] Proceso hijo lanzado: PID {body['pid']} (run {run_id}).")
+                    self.agent.save_state()
                 elif t == "started":
                     child["pid"] = body["pid"]
                     child["create_time"] = body["create_time"]
                     child["arrancado"] = True
                     log.info(f"[MONITORING] El hijo confirmó su arranque (PID {body['pid']}, run {run_id}).")
+                    self.agent.save_state()
                 elif t == "result":
                     child["resultado"] = body
                     child["veredicto"] = "exito"
@@ -163,7 +167,7 @@ class MonitoringState(State):
                 if child["veredicto"] is not None:
                     cerrados.append(run_id)
                     continue
-                elapsed = time.monotonic() - child["t0"]
+                elapsed = time.time() - child["t0"]
                 pid = child["pid"]
                 create_time = child["create_time"]
                 if pid is None:
@@ -182,8 +186,8 @@ class MonitoringState(State):
                             child["veredicto"] = "sin_arranque"
                             cerrados.append(run_id)
                     else:
-                        child["gone_since"] = child["gone_since"] or time.monotonic()
-                        if time.monotonic() - child["gone_since"] >= DEATH_GRACE:
+                        child["gone_since"] = child["gone_since"] or time.time()
+                        if time.time() - child["gone_since"] >= DEATH_GRACE:
                             child["veredicto"] = "muerto"
                             cerrados.append(run_id)
 
@@ -193,7 +197,7 @@ class MonitoringState(State):
                 intento = child["attempt"]
                 pid = child["pid"]
                 veredicto = child["veredicto"]
-                segundos = time.monotonic() - child["t0"]
+                segundos = time.time() - child["t0"]
                 self.agent.intentos.append({
                     "function": funcion,
                     "attempt": intento,

@@ -63,3 +63,11 @@ METRICS_INTERVAL = 0.5  # segundos entre muestras (0.2) POC
 # AGENTES_METRICS_CSV permite guardar el CSV de una corrida en otra ruta
 METRICS_CSV_PATH = Path(os.environ.get("AGENTES_METRICS_CSV", Path(__file__).parent / "logs" / "metricas.csv"))
 DOCKER_CONTAINER = "xmpp-prosody"  # contenedor del servidor XMPP a incluir en el monitoreo
+
+# --- Persistencia del Monitor (Fase 1) ---
+# JID fijo para que un Monitor reanudado reciba mensajes de hijos ya lanzados
+MONITOR_JID = os.environ.get("AGENTES_MONITOR_JID", f"padre_orquestador@{XMPP_SERVER}")
+# Ruta del checkpoint atómico del estado del Monitor
+CHECKPOINT_PATH = Path(
+    os.environ.get("AGENTES_CHECKPOINT_PATH", Path(__file__).parent / "runtime" / "parent_checkpoint.json")
+)

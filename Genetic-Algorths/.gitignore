@@ -8,3 +8,7 @@ logs/
 
 # Resultados de las pruebas del algoritmo genético
 docs/genetic/
+
+# Persistencia en tiempo de ejecución
+runtime/
+*.tmp
