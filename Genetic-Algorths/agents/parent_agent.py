@@ -1,7 +1,10 @@
 import asyncio
+import json
 import time
 from spade.agent import Agent
-from spade.behaviour import FSMBehaviour
+from spade.behaviour import CyclicBehaviour, FSMBehaviour
+from spade.message import Message
+from spade.template import Template
 
 from config import (
     STATE_IDLE,
@@ -10,6 +13,7 @@ from config import (
     STATE_SPAWNING,
     METRICS_ENABLED,
     CHECKPOINT_PATH,
+    PROMOTION_LOCK_PATH,
 )
 from agents.checkpoint import save_checkpoint
 from agents.states import IdleState, MonitoringState, SpawningState
@@ -17,6 +21,25 @@ from log_config import get_logger
 from monitoring import ResourceMonitorBehaviour
 
 log = get_logger("monitor")
+
+
+class ParentHealthBehaviour(CyclicBehaviour):
+    """Responde pings de salud de los hijos en paralelo al FSM."""
+
+    async def run(self):
+        msg = await self.receive(timeout=1.0)
+        if not msg:
+            return
+        try:
+            body = json.loads(msg.body)
+        except (json.JSONDecodeError, TypeError):
+            return
+        if body.get("type") == "parent_ping":
+            reply = Message(to=str(msg.sender).split("/")[0])
+            reply.set_metadata("performative", "inform")
+            reply.set_metadata("protocol", "health")
+            reply.body = json.dumps({"type": "parent_alive", "ts": time.time()})
+            await self.send(reply)
 
 
 # ==========================================
@@ -43,7 +66,7 @@ class ParentAgent(Agent):
         save_checkpoint(self.checkpoint_state(), self.checkpoint_path)
 
     async def setup(self):
-        # Valores por defecto (main.py puede sobrescribirlos antes de start)
+        # Valores por defecto (main.py o child_main.py pueden sobrescribirlos antes de start)
         if not hasattr(self, "max_children"):
             self.max_children = 1
         if not hasattr(self, "demo_mode"):
@@ -52,6 +75,8 @@ class ParentAgent(Agent):
             self.child_behaviors = []
         if not hasattr(self, "checkpoint_path"):
             self.checkpoint_path = CHECKPOINT_PATH
+        if not hasattr(self, "promotion_lock_path"):
+            self.promotion_lock_path = PROMOTION_LOCK_PATH
 
         resume_data = getattr(self, "resume_data", None)
         if resume_data:
@@ -103,6 +128,11 @@ class ParentAgent(Agent):
         fsm.add_transition(source=STATE_SPAWNING, dest=STATE_IDLE)       # sin más trabajo
 
         self.add_behaviour(fsm)
+
+        # Respuesta a pings de salud de los hijos (solo mensajes con protocol="health")
+        health_tpl = Template()
+        health_tpl.set_metadata("protocol", "health")
+        self.add_behaviour(ParentHealthBehaviour(), health_tpl)
 
         # Monitoreo de recursos en paralelo al FSM
         if METRICS_ENABLED:

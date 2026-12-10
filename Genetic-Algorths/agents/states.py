@@ -9,6 +9,7 @@ from config import (STATE_IDLE, STATE_SPAWNING, STATE_MONITORING, XMPP_SERVER, P
 from functions import FUNCTIONS, random_genome
 from log_config import get_logger
 from agents.checkpoint import clear_checkpoint
+from agents.promotion import release_promotion_lock
 from agents.spawner_agent import SpawnerAgent
 from agents.supervision import child_alive, kill_child
 
@@ -60,6 +61,7 @@ class IdleState(State):
                 for linea in self.agent.recorder.summary().splitlines():
                     log.info(f"  {linea}")
             clear_checkpoint(self.agent.checkpoint_path)
+            release_promotion_lock(self.agent.promotion_lock_path)
             await self.agent.stop()
 
 
@@ -131,6 +133,13 @@ class MonitoringState(State):
     """Vigila a los hijos activos: mensajes XMPP + estado del proceso en el SO.
     Soporta varios hijos en paralelo (max_children)."""
 
+    async def _send_result_ack(self, to_jid: str, run_id: str) -> None:
+        ack = Message(to=to_jid)
+        ack.set_metadata("performative", "confirm")
+        ack.set_metadata("protocol", "health")
+        ack.body = json.dumps({"type": "result_ack", "run_id": run_id})
+        await self.send(ack)
+
     async def run(self):
         self.agent.fase = STATE_MONITORING
         log.info(f"[MONITORING] Vigilando {len(self.agent.active_children)} hijo(s) activo(s)...")
@@ -142,11 +151,16 @@ class MonitoringState(State):
                     body = json.loads(msg.body)
                 except (json.JSONDecodeError, TypeError):
                     body = {}
+                t = body.get("type")
+                if t == "parent_ping":
+                    continue  # lo responde ParentHealthBehaviour
                 run_id = body.get("run_id")
                 if run_id not in self.agent.active_children:
-                    continue  # mensaje de un intento anterior o ajeno: se ignora
+                    # Si un hijo reenvió un resultado que ya habíamos persistido, confirmarlo igual
+                    if t == "result" and any(r.get("run_id") == run_id for r in self.agent.resultados):
+                        await self._send_result_ack(str(msg.sender).split("/")[0], run_id)
+                    continue
                 child = self.agent.active_children[run_id]
-                t = body.get("type")
                 if t == "launched":
                     child["pid"] = body["pid"]
                     child["create_time"] = body["create_time"]
@@ -160,6 +174,7 @@ class MonitoringState(State):
                     self.agent.save_state()
                 elif t == "result":
                     child["resultado"] = body
+                    child["sender_jid"] = str(msg.sender).split("/")[0]
                     child["veredicto"] = "exito"
 
             cerrados = []
@@ -191,6 +206,7 @@ class MonitoringState(State):
                             child["veredicto"] = "muerto"
                             cerrados.append(run_id)
 
+            acks_to_send = []
             for run_id in cerrados:
                 child = self.agent.active_children.pop(run_id)
                 funcion = child["function"]
@@ -211,6 +227,8 @@ class MonitoringState(State):
                     log.info(f"[MONITORING] ¡Resultado recibido!: {resultado['function']} -> {resultado['best_value']:.6f}")
                     resultado.update({"pid": pid, "attempts": intento})
                     self.agent.resultados.append(resultado)
+                    if child.get("sender_jid"):
+                        acks_to_send.append((child["sender_jid"], run_id))
                 else:
                     log.warning(f"[MONITORING] FALLO del hijo de '{funcion}': {veredicto.upper()} "
                                 f"(pid {pid or '-'}, intento {intento}/{MAX_ATTEMPTS}).")
@@ -219,6 +237,12 @@ class MonitoringState(State):
                         log.warning(f"[MONITORING] '{funcion}' se reintentará con un hijo nuevo (intento {intento + 1}).")
                     else:
                         log.error(f"[MONITORING] Se agotaron los intentos para '{funcion}'. Se continúa con las demás.")
+
+            if cerrados:
+                # Persistir primero en disco y confirmar al hijo después
+                self.agent.save_state()
+                for sender_jid, rid in acks_to_send:
+                    await self._send_result_ack(sender_jid, rid)
 
             # Si hay un hueco libre y trabajo por lanzar, salir a SPAWNING para rellenarlo
             max_children = getattr(self.agent, "max_children", 1)

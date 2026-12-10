@@ -19,9 +19,11 @@ from config import (
     DEFAULT_CHILD_BEHAVIORS,
     MONITOR_JID,
     CHECKPOINT_PATH,
+    PROMOTION_LOCK_PATH,
 )
 from log_config import get_logger
 from agents.checkpoint import load_checkpoint
+from agents.promotion import clean_stale_lock, release_promotion_lock
 from agents.parent_agent import ParentAgent
 
 log = get_logger("main")
@@ -70,6 +72,7 @@ def parse_args():
 
 async def main():
     args = parse_args()
+    clean_stale_lock(PROMOTION_LOCK_PATH)
 
     resume_data = None
     if args.resume:
@@ -124,6 +127,7 @@ async def main():
     padre.demo_mode = demo
     padre.child_behaviors = behaviors
     padre.checkpoint_path = CHECKPOINT_PATH
+    padre.promotion_lock_path = PROMOTION_LOCK_PATH
     padre.resume_data = resume_data
 
     await padre.start(auto_register=True)
@@ -141,6 +145,7 @@ async def main():
 
     log.info("Apagando motor SPADE...")
     await padre.stop()
+    release_promotion_lock(PROMOTION_LOCK_PATH)
 
 
 if __name__ == "__main__":

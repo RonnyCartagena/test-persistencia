@@ -71,3 +71,15 @@ MONITOR_JID = os.environ.get("AGENTES_MONITOR_JID", f"padre_orquestador@{XMPP_SE
 CHECKPOINT_PATH = Path(
     os.environ.get("AGENTES_CHECKPOINT_PATH", Path(__file__).parent / "runtime" / "parent_checkpoint.json")
 )
+
+# --- Promoción automática de hijos a Monitor (Fase 2) ---
+PROMOTION_ENABLED = _env_bool("AGENTES_PROMOTION_ENABLED", True)
+PROMOTION_LOCK_PATH = Path(
+    os.environ.get("AGENTES_PROMOTION_LOCK_PATH", Path(__file__).parent / "runtime" / "promotion.lock")
+)
+# Cada cuántos segundos pregunta el hijo si el Monitor sigue vivo
+PARENT_PING_INTERVAL = _env_float("AGENTES_PARENT_PING_INTERVAL", 1.5)
+# Segundos sin respuesta del Monitor antes de iniciar el protocolo de promoción
+PARENT_TIMEOUT = _env_float("AGENTES_PARENT_TIMEOUT", 6.0)
+# Retardo aleatorio máximo (s) para desempatar la carrera entre varios hijos vivos
+PROMOTION_JITTER_MAX = _env_float("AGENTES_PROMOTION_JITTER_MAX", 1.5)
