@@ -50,6 +50,7 @@ class ParentAgent(Agent):
         """Construye una instantánea serializable de la memoria del Monitor."""
         return {
             "saved_at": time.time(),
+            "run_started_at": self.run_started_at,
             "funciones_pendientes": list(self.funciones_pendientes),
             "reintentos_pendientes": [list(item) for item in self.reintentos_pendientes],
             "active_children": self.active_children,
@@ -80,6 +81,7 @@ class ParentAgent(Agent):
 
         resume_data = getattr(self, "resume_data", None)
         if resume_data:
+            self.run_started_at = float(resume_data.get("run_started_at", time.time()))
             self.funciones_pendientes = list(resume_data.get("funciones_pendientes", []))
             self.reintentos_pendientes = [
                 (fn, int(attempt)) for fn, attempt in resume_data.get("reintentos_pendientes", [])
@@ -95,6 +97,7 @@ class ParentAgent(Agent):
             )
         else:
             # Variables internas de la "memoria" del agente
+            self.run_started_at = time.time()
             self.funciones_pendientes = list(FUNCTIONS_TO_OPTIMIZE)
             self.resultados = []
             self.spawners_creados = 0

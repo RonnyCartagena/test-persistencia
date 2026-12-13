@@ -19,11 +19,13 @@ class ResourceMonitorBehaviour(PeriodicBehaviour):
         self.recorder = None
 
     async def on_start(self):
-        self.recorder = CsvRecorder(METRICS_CSV_PATH)
+        is_resuming = bool(getattr(self.agent, "resume_data", None))
+        run_started_at = getattr(self.agent, "run_started_at", None)
+        self.recorder = CsvRecorder(METRICS_CSV_PATH, append=is_resuming, t0=run_started_at)
         self.collectors = [
             AgentStateCollector(self.agent),
             SystemCollector(),
-            ProcessCollector(),
+            ProcessCollector(self.agent),
             DockerCollector(DOCKER_CONTAINER),
         ]
         # Esperar la primera lectura de Docker (tarda ~2 s) para no dejar celdas vacías al inicio

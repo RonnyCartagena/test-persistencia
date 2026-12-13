@@ -3,18 +3,56 @@ import time
 from collections import defaultdict
 from pathlib import Path
 
+_TEXT_COLS = {"timestamp", "fase", "funciones_activas", "intentos_activos", "pids_activos"}
+
 
 class CsvRecorder:
     """Guarda cada muestra como una fila de CSV (con flush para no perder datos)
     y calcula un resumen por función al final."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, append: bool = False, t0: float | None = None):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._file = open(self.path, "w", newline="", encoding="utf-8")
-        self._writer = None
-        self._t0 = time.time()
+        self._t0 = t0 if t0 is not None else time.time()
         self.rows = []
+        self._writer = None
+
+        existing_fieldnames = None
+        if append and self.path.exists() and self.path.stat().st_size > 0:
+            existing_fieldnames = self._load_existing()
+
+        if existing_fieldnames:
+            self._file = open(self.path, "a", newline="", encoding="utf-8")
+            self._writer = csv.DictWriter(
+                self._file, fieldnames=existing_fieldnames, extrasaction="ignore"
+            )
+        else:
+            self._file = open(self.path, "w", newline="", encoding="utf-8")
+
+    def _load_existing(self) -> list[str] | None:
+        """Carga las filas previas del CSV para mantener un resumen continuo tras failover."""
+        try:
+            with open(self.path, "r", newline="", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                if not reader.fieldnames:
+                    return None
+                for raw in reader:
+                    parsed = {}
+                    for k, v in raw.items():
+                        if k in _TEXT_COLS:
+                            parsed[k] = v or ""
+                        elif v is None or v == "":
+                            parsed[k] = None
+                        else:
+                            try:
+                                parsed[k] = float(v)
+                            except ValueError:
+                                parsed[k] = v
+                    self.rows.append(parsed)
+                return list(reader.fieldnames)
+        except Exception:
+            self.rows = []
+            return None
 
     def write(self, sample: dict) -> None:
         row = {"timestamp": time.strftime("%H:%M:%S"), "t_seg": round(time.time() - self._t0, 2), **sample}

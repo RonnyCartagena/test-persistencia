@@ -37,21 +37,56 @@ class SystemCollector(Collector):
 
 class ProcessCollector(Collector):
     """Consumo del proceso de Python del monitor (donde viven el Monitor y los Spawners) y de los
-    procesos hijo de Python (un proceso por agente hijo)."""
+    procesos hijo de Python (tanto descendientes directos como heredados tras un failover)."""
 
-    def __init__(self):
+    def __init__(self, agent=None):
+        self._agent = agent
         self._proc = psutil.Process(os.getpid())
         self._proc.cpu_percent(None)
 
+    def _add_python_proc(self, proc: psutil.Process, seen: set[int]) -> tuple[int, float]:
+        if proc.pid in seen:
+            return 0, 0.0
+        seen.add(proc.pid)
+        try:
+            if "python" in proc.name().lower():
+                return 1, proc.memory_info().rss / 2**20
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+        return 0, 0.0
+
     def _children(self) -> tuple[int, float]:
         n, ram = 0, 0.0
+        seen = {self._proc.pid}
+
+        # 1. Subprocesos lanzados directamente por este Monitor
         for c in self._proc.children(recursive=True):
-            try:
-                if "python" in c.name().lower():
-                    n += 1
-                    ram += c.memory_info().rss / 2**20
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                pass  # el hijo terminó justo mientras se medía
+            dn, dram = self._add_python_proc(c, seen)
+            n += dn
+            ram += dram
+
+        # 2. Hijos heredados del Monitor anterior (vivos en active_children pero sin relación padre-hijo en el SO)
+        if self._agent is not None:
+            hijos = list((getattr(self._agent, "active_children", None) or {}).values())
+            for h in hijos:
+                pid = h.get("pid")
+                if not pid or pid in seen:
+                    continue
+                create_time = h.get("create_time")
+                try:
+                    p = psutil.Process(pid)
+                    if create_time is not None and abs(p.create_time() - create_time) > 1.0:
+                        continue  # PID reutilizado por otro proceso
+                    dn, dram = self._add_python_proc(p, seen)
+                    n += dn
+                    ram += dram
+                    for sub in p.children(recursive=True):
+                        dn, dram = self._add_python_proc(sub, seen)
+                        n += dn
+                        ram += dram
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass  # el hijo terminó justo mientras se medía
+
         return n, round(ram, 1)
 
     def collect(self) -> dict:
